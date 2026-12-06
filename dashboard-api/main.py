@@ -46,6 +46,7 @@ from pydantic import BaseModel, Field
 
 import auth
 import store as store_module
+import summary
 
 KAFKA_BOOTSTRAP = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "kafka:9092")
 TOPIC_SCORED = os.getenv("TOPIC_TELEMETRY_SCORED", "iomt.telemetry.scored")
@@ -81,6 +82,13 @@ isolated: dict[str, bool] = {}     # device_id -> isolated, rebuilt from the act
 kafka_connected = False
 history: dict[str, dict[int, float]] = {}   # device_id -> {bucket start (epoch s) -> highest score in it}
 db: store_module.Store | None = None   # set in the lifespan when DATABASE_URL is configured
+# Period summaries (see summary.py): the last AI-written summary per period length, and what is running now.
+SUMMARY_TTL_S = int(os.getenv("SUMMARY_TTL_S", "3600"))        # a written summary is reused this long
+SUMMARY_RETRY_S = int(os.getenv("SUMMARY_RETRY_S", "300"))     # after a failed attempt, wait this long before trying again
+SUMMARY_REFRESH_MIN_S = int(os.getenv("SUMMARY_REFRESH_MIN_S", "30"))
+summary_cache: dict[int, dict] = {}
+summary_state: dict[int, dict] = {}    # days -> {"running": bool, "last_try": epoch, "error": str | None}
+_background: set = set()
 
 
 async def persist(method: str, *args) -> None:
@@ -410,6 +418,7 @@ async def lifespan(app: FastAPI):
         if await asyncio.to_thread(candidate.connect, int(os.getenv("DB_CONNECT_ATTEMPTS", "15"))):
             db = candidate
             await asyncio.to_thread(restore_from_db)
+            summary_cache.update(await asyncio.to_thread(db.load_summaries))
             await asyncio.to_thread(db.prune_history, int(time.time()) - HISTORY_HOURS * 3600)
         else:
             print("dashboard-api: could not reach the database; running in memory only")
@@ -615,7 +624,7 @@ def _cell(v) -> str:
     return ("'" + s) if s[:1] in ("=", "+", "-", "@", "\t", "\r") else s
 
 
-def export_response(rows: list[dict], columns: list[str], fmt: str, name: str) -> Response:
+def export_response(rows: list[dict] | dict, columns: list[str], fmt: str, name: str) -> Response:
     if fmt not in ("csv", "json"):
         raise HTTPException(status_code=400, detail="format must be csv or json")
     stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
@@ -675,6 +684,116 @@ async def device_history(device_id: str, minutes: int = 60, format: str = "json"
             for p in data["points"]]
     resp = export_response(rows, ["device_id", "time", "max_risk_score"], format, f"medguard-risk-{device_id}")
     await log(user["username"], user["role"], "history_exported", device_id, f"{len(rows)} points, last {minutes} min, as {format}")
+    return resp
+
+
+# ---------- period summary (admin) ----------
+def _check_days(days: int) -> int:
+    if days not in summary.PERIODS:
+        raise HTTPException(status_code=400, detail=f"days must be one of {list(summary.PERIODS)}")
+    return days
+
+
+async def collect_facts(days: int) -> dict:
+    """Count the period from the full stored alerts and audit log (twice the period, to compare with the one before)."""
+    now = time.time()
+    since = summary.iso(now - 2 * days * 86400)
+    if db is not None and db.ready:
+        alert_rows = await asyncio.to_thread(db.alerts_since, since)
+        audit_rows = await asyncio.to_thread(db.audit_rows, "", "", "", since)
+    else:
+        alert_rows, audit_rows = list(alerts), list(auth.audit)
+    return summary.build_facts(alert_rows, audit_rows, devices, days, now, RISK_ALERT_THRESHOLD)
+
+
+async def generate_summary(days: int) -> None:
+    """Ask the local model for the narrative and keep it if it checks out. Never raises; failures are audited."""
+    st = summary_state.setdefault(days, {"running": False, "last_try": 0.0, "error": None})
+    if st["running"]:
+        return
+    st.update(running=True, last_try=time.time(), error=None)
+    started = time.time()
+    try:
+        facts = await collect_facts(days)
+        narrative = await asyncio.to_thread(summary.model_narrative, facts)
+        entry = {"facts": facts, "narrative": narrative, "source": "ai", "model": summary.OLLAMA_MODEL}
+        generated_at = time.time()
+        summary_cache[days] = {**entry, "generated_at": generated_at}
+        await persist("save_summary", days, generated_at, entry)
+        await log("system", "system", "summary_generated", f"{days}d",
+                  f"written by {summary.OLLAMA_MODEL} in {int(time.time() - started)} s; numbers checked against the counts")
+    except Exception as exc:
+        st["error"] = type(exc).__name__
+        await log("system", "system", "summary_failed", f"{days}d",
+                  f"{type(exc).__name__}: the template summary is shown instead")
+    finally:
+        st["running"] = False
+
+
+def start_generation(days: int) -> None:
+    task = asyncio.get_running_loop().create_task(generate_summary(days))
+    _background.add(task)
+    task.add_done_callback(_background.discard)
+
+
+async def summary_view(days: int) -> dict:
+    """The summary to show: the stored AI one while it is fresh, otherwise live counts with the template wording
+    (and a background request for a new AI one when a model is configured)."""
+    st = summary_state.setdefault(days, {"running": False, "last_try": 0.0, "error": None})
+    now = time.time()
+    cached = summary_cache.get(days)
+    if cached and now - cached["generated_at"] < SUMMARY_TTL_S:
+        payload = {"facts": cached["facts"], "narrative": cached["narrative"], "source": "ai",
+                   "model": cached.get("model"), "generated_at": summary.iso(cached["generated_at"])}
+    else:
+        facts = await collect_facts(days)
+        payload = {"facts": facts, "narrative": summary.template_narrative(facts), "source": "template",
+                   "model": None, "generated_at": summary.iso(now)}
+        quiet = facts["alerts"]["total"] == 0          # nothing happened: no model call, the template says so
+        if summary.enabled() and not quiet and not st["running"] and now - st["last_try"] > (SUMMARY_RETRY_S if st["error"] else 0):
+            start_generation(days)
+    if not summary.enabled():
+        status = "disabled"
+    elif payload["source"] == "template" and payload["facts"]["alerts"]["total"] == 0:
+        status = "idle"
+    elif st["running"]:
+        status = "generating"
+    elif payload["source"] == "ai":
+        status = "ready"
+    else:
+        status = "failed" if st["error"] else "generating"
+    return {**payload, "days": days, "ai": {"enabled": summary.enabled(), "status": status, "model": summary.OLLAMA_MODEL if summary.enabled() else None}}
+
+
+@app.get("/api/summary")
+async def get_summary(days: int = 7, user: dict = Depends(auth.require_admin)):
+    return await summary_view(_check_days(days))
+
+
+@app.post("/api/summary/refresh", status_code=202)
+async def refresh_summary(days: int = 7, user: dict = Depends(auth.require_admin)):
+    """Ask for a new AI summary now. One at a time, and not more often than every SUMMARY_REFRESH_MIN_S seconds."""
+    _check_days(days)
+    if not summary.enabled():
+        raise HTTPException(status_code=400, detail="The AI summary is not configured")
+    st = summary_state.setdefault(days, {"running": False, "last_try": 0.0, "error": None})
+    if st["running"]:
+        raise HTTPException(status_code=409, detail="A summary is already being written")
+    if time.time() - st["last_try"] < SUMMARY_REFRESH_MIN_S:
+        raise HTTPException(status_code=429, detail="Please wait a moment before asking again")
+    await log(user["username"], user["role"], "summary_requested", f"{days}d", "new AI summary requested")
+    start_generation(days)
+    return {"status": "generating"}
+
+
+@app.get("/api/summary/export")
+async def export_summary(days: int = 7, format: str = "csv", user: dict = Depends(auth.require_admin)):
+    payload = await summary_view(_check_days(days))
+    if format == "json":
+        resp = export_response(payload, [], "json", f"medguard-summary-{days}d")
+    else:
+        resp = export_response(summary.export_rows(payload), ["section", "item", "value", "detail"], format, f"medguard-summary-{days}d")
+    await log(user["username"], user["role"], "summary_exported", f"{days}d", f"{payload['source']} summary as {format}")
     return resp
 
 

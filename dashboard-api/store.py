@@ -47,6 +47,11 @@ CREATE TABLE IF NOT EXISTS audit_log (
     target    TEXT NOT NULL DEFAULT '',
     detail    TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS summaries (
+    period_days  INT PRIMARY KEY,
+    generated_at DOUBLE PRECISION NOT NULL,
+    entry        JSONB NOT NULL            -- {facts, narrative, source, model}
+);
 CREATE TABLE IF NOT EXISTS risk_history (
     device_id TEXT NOT NULL,
     bucket    BIGINT NOT NULL,          -- start of a 10 second slot, in epoch seconds
@@ -58,6 +63,15 @@ CREATE TABLE IF NOT EXISTS risk_history (
 
 def _number(x: float):
     return int(x) if float(x).is_integer() else x
+
+
+def _alert_dict(r: dict) -> dict:
+    return {
+        "id": r["id"], "device_id": r["device_id"], "device_type": r["device_type"], "unit": r["unit"],
+        "reasons": r["reasons"], "severity": r["severity"], "risk_score": _number(r["risk_score"]),
+        "explanations": r["explanations"], "remediation": r["remediation"] or {}, "tips": r["tips"], "at": r["raised_at"],
+        "ack": {"by": r["ack_by"], "at": r["ack_at"]} if r["ack_by"] else None,
+    }
 
 
 class Store:
@@ -101,12 +115,7 @@ class Store:
             audit_rows = conn.execute("SELECT * FROM audit_log ORDER BY id DESC LIMIT %s", (max_audit,)).fetchall()
             max_alert = conn.execute("SELECT COALESCE(MAX(id), 0) AS m FROM alerts").fetchone()["m"]
             max_audit_id = conn.execute("SELECT COALESCE(MAX(id), 0) AS m FROM audit_log").fetchone()["m"]
-        alerts = [{
-            "id": r["id"], "device_id": r["device_id"], "device_type": r["device_type"], "unit": r["unit"],
-            "reasons": r["reasons"], "severity": r["severity"], "risk_score": _number(r["risk_score"]),
-            "explanations": r["explanations"], "remediation": r["remediation"] or {}, "tips": r["tips"], "at": r["raised_at"],
-            "ack": {"by": r["ack_by"], "at": r["ack_at"]} if r["ack_by"] else None,
-        } for r in alert_rows]
+        alerts = [_alert_dict(r) for r in alert_rows]
         audit = [{
             "id": r["id"], "at": r["logged_at"], "user": r["username"], "role": r["role"],
             "action": r["action"], "target": r["target"], "detail": r["detail"],
@@ -118,6 +127,24 @@ class Store:
             rows = conn.execute("SELECT device_id, bucket, score FROM risk_history WHERE bucket >= %s ORDER BY bucket",
                                 (since_epoch,)).fetchall()
         return [(r["device_id"], r["bucket"], _number(r["score"])) for r in rows]
+
+    def alerts_since(self, since_iso: str) -> list[dict]:
+        """Every stored alert raised at or after `since_iso` (not just the recent ones kept in memory), newest first."""
+        with self.pool.connection() as conn:
+            rows = conn.execute("SELECT * FROM alerts WHERE raised_at >= %s ORDER BY id DESC", (since_iso,)).fetchall()
+        return [_alert_dict(r) for r in rows]
+
+    def load_summaries(self) -> dict[int, dict]:
+        with self.pool.connection() as conn:
+            rows = conn.execute("SELECT period_days, generated_at, entry FROM summaries").fetchall()
+        return {r["period_days"]: {**r["entry"], "generated_at": r["generated_at"]} for r in rows}
+
+    def save_summary(self, days: int, generated_at: float, entry: dict) -> None:
+        with self.pool.connection() as conn:
+            conn.execute(
+                "INSERT INTO summaries (period_days, generated_at, entry) VALUES (%s,%s,%s) "
+                "ON CONFLICT (period_days) DO UPDATE SET generated_at = EXCLUDED.generated_at, entry = EXCLUDED.entry",
+                (days, generated_at, Jsonb(entry)))
 
     def audit_rows(self, action: str = "", user: str = "", text: str = "", since: str = "") -> list[dict]:
         """The full audit log (not just the most recent entries kept in memory), oldest first, optionally filtered."""

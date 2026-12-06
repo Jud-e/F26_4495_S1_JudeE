@@ -5,6 +5,7 @@ import RiskChart, { PeriodPicker } from "../components/riskChart";
 import { ago, clock, explain, readings, riskClass } from "../format";
 import { useLive, useTick } from "../hooks/useLive";
 import type { Alert, AuditEntry, Device, User } from "../types";
+import SummaryCard from "../components/SummaryCard";
 
 const TABS = ["overview", "devices", "alerts", "audit", "access"] as const;
 type Tab = (typeof TABS)[number];
@@ -148,6 +149,7 @@ export default function Admin({ user }: { user: User }) {
 
         {tab === "overview" && (
           <section role="tabpanel">
+            <SummaryCard />
             <div className="tiles" id="tiles">
               <Tile label="Devices" n={devices.length} />
               <Tile label="High risk (70+)" n={devices.filter((d) => d.risk_score >= 70).length} cls="crit" />
