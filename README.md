@@ -8,7 +8,7 @@ Course project for CSIS 4495 (Douglas College). Team: Jude Enuanwa (Team Lead) a
 
 > This is a prototype. It uses **simulated devices and synthetic patient data only**, and sign-in is mocked. No real health data is handled.
 
-![Admin overview](docs/screenshots/02-overview.png)
+![Admin overview](DocumentsAndReports/screenshots/02-overview.png)
 
 ## What it does
 
@@ -206,7 +206,7 @@ The full guide, with screenshots of every screen, is in [`DocumentsAndReports/Me
 
 | Admin devices | Nurse station |
 |---|---|
-| ![Devices](docs/screenshots/03-devices.png) | ![Nurse fix](docs/screenshots/08-fixform.png) |
+| ![Devices](DocumentsAndReports/screenshots/03-devices.png) | ![Nurse fix](DocumentsAndReports/screenshots/08-fixform.png) |
 
 ## Tests and attack scripts
 
@@ -232,7 +232,7 @@ dashboard-api/      Dashboard API, Postgres store, AI summary, tests, and the Re
 security/           Attack scripts, results and PENTEST.md
 sbom/               Software bill of materials (CycloneDX)
 data/               Synthetic patient registry
-docs/               Regulatory mapping and screenshots
+DocumentsAndReports/screenshots/               Regulatory mapping and screenshots
 DocumentsAndReports/  Proposal, progress reports, final report, slides, user guide
 docker-compose.yml  The whole stack
 run-demo.ps1        One-command start
@@ -245,7 +245,7 @@ run-demo.ps1        One-command start
 - **Dashboard.** Sign-in lockout, 8-hour sessions, content security policy and other browser headers, admin-only summary routes.
 - **Fail closed.** The gateway answers 503 until its isolation list is loaded and refuses to start with a weak secret.
 
-Results, fixes and residual risks: `security/PENTEST.md`. Requirement-by-requirement mapping to FDA, Health Canada and Canadian privacy law: `docs/REGULATORY_MAPPING.md`.
+Results, fixes and residual risks: `security/PENTEST.md`. Requirement-by-requirement mapping to FDA, Health Canada and Canadian privacy law: [Regulatory Mapping](DocumentsAndReports/standards_mapping.pdf).
 
 ### Limitations
 
