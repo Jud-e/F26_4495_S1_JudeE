@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { Chips, DeviceLabel, ExportButtons, FixForm, FixInfo, RiskCell, StatusPill, TopBar, isOpen, statusOf } from "../components/parts";
 import RiskChart, { PeriodPicker } from "../components/riskChart";
+import SummaryCard from "../components/SummaryCard";
 import { ago, clock, explain, readings, riskClass } from "../format";
 import { useLive, useTick } from "../hooks/useLive";
 import type { Alert, AuditEntry, Device, User } from "../types";
@@ -44,7 +45,7 @@ function DevicesGrid({ devices }: { devices: Device[] }) {
     <>
       <div className="toolbar">
         <PeriodPicker minutes={minutes} onChange={setMinutes} />
-        <span className="sub">Highest risk score per time slot. Dashed line: alert threshold (70).</span>
+        <span className="sub">{minutes <= 10 ? "Every message is a point." : "Highest risk score per time slot."} Dashed line: alert threshold (70).</span>
       </div>
       <div className="devgrid" id="devices">
         {devices.map((d) => (
@@ -148,6 +149,7 @@ export default function Admin({ user }: { user: User }) {
 
         {tab === "overview" && (
           <section role="tabpanel">
+            <SummaryCard />
             <div className="tiles" id="tiles">
               <Tile label="Devices" n={devices.length} />
               <Tile label="High risk (70+)" n={devices.filter((d) => d.risk_score >= 70).length} cls="crit" />

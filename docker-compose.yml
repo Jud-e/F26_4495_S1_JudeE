@@ -103,6 +103,10 @@ services:
       TOPIC_ACTIONS: ${TOPIC_ACTIONS:-iomt.actions}
       RISK_ALERT_THRESHOLD: ${RISK_ALERT_THRESHOLD:-70}
       DATABASE_URL: postgresql://medguard:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/medguard
+      # AI-written period summary (optional). Empty = the template summary only. To turn it on, set
+      # OLLAMA_URL=http://ollama:11434 in .env and start with the "ai" profile (see README).
+      OLLAMA_URL: ${OLLAMA_URL:-}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.2:3b}
     volumes:
       - ./dashboard-api:/app   # live code reload while developing
     command: uvicorn main:app --host 0.0.0.0 --port 8100 --reload
@@ -142,5 +146,34 @@ services:
       timeout: 3s
       retries: 10
 
+  # --- Optional "ai" profile: a local language model that writes the admin summary. No API key, and the logs
+  # never leave this machine. It is not published on any port: only dashboard-api reaches it, over the Compose network.
+  # Start it with:  docker compose --profile ai up -d     (first run downloads the model, about 2 GB)
+  ollama:
+    profiles: ["ai"]
+    image: ollama/ollama:0.5.7
+    container_name: ollama
+    restart: unless-stopped
+    volumes:
+      - ollama-data:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  ollama-init:
+    profiles: ["ai"]
+    image: ollama/ollama:0.5.7
+    container_name: ollama-init
+    depends_on:
+      ollama:
+        condition: service_healthy
+    restart: "no"
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+    entrypoint: ["ollama", "pull", "${OLLAMA_MODEL:-llama3.2:3b}"]
+
 volumes:
   pgdata:
+  ollama-data:

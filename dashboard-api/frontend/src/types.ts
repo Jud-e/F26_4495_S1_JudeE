@@ -9,7 +9,7 @@ export interface Device {
 }
 
 export interface HistoryPoint { t: number; score: number }
-export interface History { device_id: string; minutes: number; bucket_s: number; from: number; to: number; points: HistoryPoint[] }
+export interface History { device_id: string; minutes: number; bucket_s: number; raw?: boolean; from: number; to: number; points: HistoryPoint[] }
 
 export interface Alert {
   id: number; device_id: string; device_type?: string; unit?: string; reasons: string[];
@@ -31,4 +31,26 @@ export type LiveEvent =
   | { type: "device"; device: Device }
   | { type: "alert"; alert: Alert }
   | { type: "alert_update"; alert: Alert; reopened?: boolean }
-  | { type: "audit"; entry: AuditEntry };
+  | { type: "audit"; entry: AuditEntry };export interface SummaryFacts {
+  period: { days: number; start: string; end: string; timezone: string; bucket: "hour" | "day" };
+  alerts: {
+    total: number; high: number; medium: number; previous_total: number; change_pct: number | null; unacknowledged: number;
+    by_reason: { reason: string; count: number }[];
+    by_device: { device_id: string; device_type: string; count: number; high: number }[];
+    timeline: { label: string; count: number }[];
+    peak: { label: string; count: number } | null;
+  };
+  remediation: { marked_fixed: number; verified: number; reopened_at_least_once: number; still_open: number; median_minutes_to_fix: number | null };
+  actions: { isolations: number; restores: number; isolation_failures: number; failed_logins: number; lockouts: number; exports: number };
+  fleet: { devices: number; isolated_now: number; high_risk_now: number };
+}
+
+export interface Summary {
+  days: number;
+  facts: SummaryFacts;
+  narrative: { headline: string; findings: string[] };
+  source: "ai" | "template";
+  model: string | null;
+  generated_at: string;
+  ai: { enabled: boolean; status: "disabled" | "idle" | "generating" | "ready" | "failed"; model: string | null };
+}

@@ -161,6 +161,12 @@ with TestClient(main.app) as c:
     assert 10 not in short and 95 in short                              # the 30-minute-old point is outside a 15-minute window
     big = c.get("/api/devices/infusion-pump-097/history?minutes=100000", headers=HA).json()
     assert big["minutes"] == main.HISTORY_HOURS * 60 and max(p["score"] for p in big["points"]) == 95   # clamped, thinned, peak kept
+    # short windows (up to 10 minutes) return every message as its own point, not one per 10 second slot
+    two = c.get("/api/devices/infusion-pump-097/history?minutes=2", headers=HA).json()
+    assert two["raw"] and [p["score"] for p in two["points"]] == [5, 60], two            # both messages from the same 10 s slot
+    ten = c.get("/api/devices/infusion-pump-097/history?minutes=10", headers=HA).json()
+    assert [p["score"] for p in ten["points"]] == [30, 5, 60], ten                       # the 15-minute-old 95 is outside
+    assert c.get("/api/devices/infusion-pump-097/history?minutes=1", headers=HA).json()["minutes"] == 1   # floor lowered from 5
     # access: amara owns infusion pumps, ben does not
     assert c.get("/api/devices/infusion-pump-097/history", headers=amara).status_code == 200
     assert c.get("/api/devices/infusion-pump-097/history", headers=ben).status_code == 404

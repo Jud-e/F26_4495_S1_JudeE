@@ -48,7 +48,7 @@ def forget_everything():
     auth.audit.clear(); auth._audit_seq = 0; auth.sessions.clear()
 
 with psycopg.connect(URL, autocommit=True) as c:
-    c.execute("DROP TABLE IF EXISTS devices, alerts, audit_log, risk_history")
+    c.execute("DROP TABLE IF EXISTS devices, alerts, audit_log, risk_history, summaries")
 
 # ---- run 1: normal use writes through to Postgres ----
 main.DATABASE_URL = URL
@@ -129,6 +129,24 @@ with TestClient(main.app) as c:
     assert [p["score"] for p in after["points"]] == before              # the chart is the same after a restart
     with psycopg.connect(URL, autocommit=True) as raw:                   # the 30-hour-old row was pruned at startup
         assert raw.execute("SELECT count(*) FROM risk_history WHERE score = 99").fetchone()[0] == 0
+
+# ---- period summaries: long-range reads and the saved AI summary survive a restart ----
+forget_everything()
+with TestClient(main.app) as c:
+    old = {"id": 9001, "device_id": "infusion-pump-001", "device_type": "infusion_pump", "unit": "ICU-3", "reasons": ["firmware_outdated"],
+           "severity": "medium", "risk_score": 40, "tips": [], "at": "2026-01-01T00:00:00Z", "ack": None}
+    new = dict(old, id=9002, at="2026-10-20T00:00:00Z")
+    main.db.save_alert(old); main.db.save_alert(new)
+    got = main.db.alerts_since("2026-10-01T00:00:00Z")
+    assert 9002 in [a["id"] for a in got] and 9001 not in [a["id"] for a in got], got   # reads beyond the 200 kept in memory
+    entry = {"facts": {"x": 1}, "narrative": {"headline": "h", "findings": ["a", "b"]}, "source": "ai", "model": "m"}
+    main.db.save_summary(7, 1234.5, entry)
+    main.db.save_summary(7, 2234.5, entry)                                               # replaces, does not duplicate
+    assert count("summaries") == 1
+main.summary_cache.clear()
+forget_everything()
+with TestClient(main.app) as c:
+    assert main.summary_cache[7]["generated_at"] == 2234.5 and main.summary_cache[7]["narrative"]["headline"] == "h"
 
 # ---- a database failure mid-run must not stop monitoring ----
 with TestClient(main.app) as c:
