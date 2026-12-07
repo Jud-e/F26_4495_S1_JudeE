@@ -9,7 +9,7 @@ export interface Device {
 }
 
 export interface HistoryPoint { t: number; score: number }
-export interface History { device_id: string; minutes: number; bucket_s: number; from: number; to: number; points: HistoryPoint[] }
+export interface History { device_id: string; minutes: number; bucket_s: number; raw?: boolean; from: number; to: number; points: HistoryPoint[] }
 
 export interface Alert {
   id: number; device_id: string; device_type?: string; unit?: string; reasons: string[];
@@ -31,9 +31,7 @@ export type LiveEvent =
   | { type: "device"; device: Device }
   | { type: "alert"; alert: Alert }
   | { type: "alert_update"; alert: Alert; reopened?: boolean }
-  | { type: "audit"; entry: AuditEntry };
-
-  export interface SummaryFacts {
+  | { type: "audit"; entry: AuditEntry };export interface SummaryFacts {
   period: { days: number; start: string; end: string; timezone: string; bucket: "hour" | "day" };
   alerts: {
     total: number; high: number; medium: number; previous_total: number; change_pct: number | null; unacknowledged: number;

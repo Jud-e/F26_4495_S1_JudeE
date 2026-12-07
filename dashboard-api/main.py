@@ -61,6 +61,10 @@ RISK_ALERT_THRESHOLD = int(os.getenv("RISK_ALERT_THRESHOLD", "70"))
 # dashboard can draw risk-over-time charts that survive a restart (stored in Postgres when it is on).
 HISTORY_BUCKET_S = 10
 HISTORY_HOURS = int(os.getenv("HISTORY_HOURS", "24"))
+# Short windows (up to RECENT_MINUTES) are drawn from every message, not from 10 second buckets, so each score is a point.
+# These raw points live in memory only; a restart falls back to the bucketed history.
+RECENT_MINUTES = 10
+RECENT_MAX = 600
 MAX_ALERTS = 200
 DATABASE_URL = os.getenv("DATABASE_URL", "")
 CONSUMER_GROUP = os.getenv("DASHBOARD_CONSUMER_GROUP", "medguard-dashboard")
@@ -80,6 +84,7 @@ _signatures: dict[str, str] = {}   # last alert reason set per device, to avoid 
 _alert_seq = 0
 isolated: dict[str, bool] = {}     # device_id -> isolated, rebuilt from the actions topic
 kafka_connected = False
+recent: dict[str, deque] = {}               # device_id -> last RECENT_MAX (epoch s, score) pairs, one per message
 history: dict[str, dict[int, float]] = {}   # device_id -> {bucket start (epoch s) -> highest score in it}
 db: store_module.Store | None = None   # set in the lifespan when DATABASE_URL is configured
 # Period summaries (see summary.py): the last AI-written summary per period length, and what is running now.
@@ -162,6 +167,8 @@ def record_history(device_id: str, last_seen, score: float) -> tuple[int, float]
     t = _epoch(last_seen)
     if t is None:
         return None
+    if t >= time.time() - RECENT_MINUTES * 60:
+        recent.setdefault(device_id, deque(maxlen=RECENT_MAX)).append((t, score))
     bucket = int(t // HISTORY_BUCKET_S) * HISTORY_BUCKET_S
     slots = history.setdefault(device_id, {})
     if bucket in slots and slots[bucket] >= score:
@@ -174,9 +181,13 @@ def record_history(device_id: str, last_seen, score: float) -> tuple[int, float]
 
 
 def history_points(device_id: str, minutes: int) -> dict:
-    """Points for one device over the last `minutes`, thinned to at most ~120 by keeping the highest score per slot."""
+    """Points for one device over the last `minutes`: every message for short windows, else thinned to at most ~120 by keeping the highest score per slot."""
     now = time.time()
     start = now - minutes * 60
+    if minutes <= RECENT_MINUTES:
+        pts = sorted((t, sc) for t, sc in recent.get(device_id, ()) if t >= start)
+        return {"device_id": device_id, "minutes": minutes, "bucket_s": 1, "raw": True, "from": int(start), "to": int(now),
+                "points": [{"t": round(t, 1), "score": sc} for t, sc in pts]}
     width = max(HISTORY_BUCKET_S, (minutes * 60 // 120 // HISTORY_BUCKET_S) * HISTORY_BUCKET_S)
     merged: dict[int, float] = {}
     for bucket, score in history.get(device_id, {}).items():
@@ -673,10 +684,10 @@ async def export_alerts(format: str = "csv", user: dict = Depends(auth.current_u
 
 @app.get("/api/devices/{device_id}/history")
 async def device_history(device_id: str, minutes: int = 60, format: str = "json", user: dict = Depends(auth.current_user)):
-    """Risk score over time for one device. `minutes` is 5 to the retention limit; format=csv downloads it."""
+    """Risk score over time for one device. `minutes` is 1 to the retention limit; up to 10 minutes returns every message; format=csv downloads it."""
     if device_id not in devices or not auth.can_see(user, device_id):
         raise HTTPException(status_code=404, detail="Unknown device")
-    minutes = max(5, min(minutes, HISTORY_HOURS * 60))
+    minutes = max(1, min(minutes, HISTORY_HOURS * 60))
     data = history_points(device_id, minutes)
     if format == "json":
         return data
